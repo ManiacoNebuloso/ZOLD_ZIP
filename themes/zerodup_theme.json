@@ -1,0 +1,127 @@
+{
+  "CTk": {
+    "fg_color": [
+      "#E6EBF0",
+      "#0B1118"
+    ]
+  },
+  "CTkToplevel": {
+    "fg_color": [
+      "#E6EBF0",
+      "#0B1118"
+    ]
+  },
+  "CTkFrame": {
+    "corner_radius": 14,
+    "border_width": 1,
+    "fg_color": [
+      "#FFFFFF",
+      "#121A24"
+    ],
+    "border_color": [
+      "#CBD5E1",
+      "#1E2D3D"
+    ],
+    "top_fg_color": [
+      "#F1F5F9",
+      "#16202C"
+    ],
+    "bottom_fg_color": [
+      "#F1F5F9",
+      "#16202C"
+    ]
+  },
+  "CTkButton": {
+    "corner_radius": 10,
+    "border_width": 0,
+    "fg_color": [
+      "#0284C7",
+      "#0EA5E9"
+    ],
+    "hover_color": [
+      "#0369A1",
+      "#38BDF8"
+    ],
+    "border_color": [
+      "#0284C7",
+      "#0EA5E9"
+    ],
+    "text_color": [
+      "#FFFFFF",
+      "#061018"
+    ],
+    "text_color_disabled": [
+      "#94A3B8",
+      "#64748B"
+    ]
+  },
+  "CTkLabel": {
+    "corner_radius": 0,
+    "fg_color": "transparent",
+    "text_color": [
+      "#0F172A",
+      "#E2E8F0"
+    ]
+  },
+  "CTkProgressBar": {
+    "corner_radius": 999,
+    "border_width": 0,
+    "fg_color": [
+      "#CBD5E1",
+      "#1E293B"
+    ],
+    "progress_color": [
+      "#10B981",
+      "#22C55E"
+    ],
+    "border_color": [
+      "#CBD5E1",
+      "#1E293B"
+    ]
+  },
+  "CTkOptionMenu": {
+    "corner_radius": 10,
+    "fg_color": [
+      "#E2E8F0",
+      "#18222F"
+    ],
+    "button_color": [
+      "#CBD5E1",
+      "#233244"
+    ],
+    "button_hover_color": [
+      "#94A3B8",
+      "#334155"
+    ],
+    "text_color": [
+      "#0F172A",
+      "#E2E8F0"
+    ],
+    "text_color_disabled": [
+      "#94A3B8",
+      "#64748B"
+    ],
+    "dropdown_fg_color": [
+      "#FFFFFF",
+      "#121A24"
+    ],
+    "dropdown_hover_color": [
+      "#E2E8F0",
+      "#1E2D3D"
+    ],
+    "dropdown_text_color": [
+      "#0F172A",
+      "#E2E8F0"
+    ]
+  },
+  "DropdownMenu": {
+    "fg_color": ["#FFFFFF", "#121A24"],
+    "hover_color": ["#E2E8F0", "#1E2D3D"],
+    "text_color": ["#0F172A", "#E2E8F0"]
+  },
+  "CTkFont": {
+    "family": "DejaVu Sans",
+    "size": 13,
+    "weight": "normal"
+  }
+}
