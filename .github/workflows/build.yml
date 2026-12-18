@@ -1,0 +1,70 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install customtkinter tkinterdnd2 pyinstaller pillow
+
+      - name: Verify or generate icon.ico
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "assets/icon.ico") -and (Test-Path "assets/icon.png")) {
+            python -c "from PIL import Image; img = Image.open('assets/icon.png'); img.save('assets/icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+          }
+
+      - name: Build executable with PyInstaller
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "--noconfirm",
+            "--clean",
+            "--onefile",
+            "--windowed",
+            "--name", "ZOLD_ZIP",
+            "--collect-all", "customtkinter",
+            "--collect-all", "tkinterdnd2",
+            "--add-data", "themes;themes"
+          )
+          if (Test-Path "assets") {
+            $argsList += @("--add-data", "assets;assets")
+          }
+          if (Test-Path "assets/icon.ico") {
+            $argsList += @("--icon", "assets/icon.ico")
+          }
+          $argsList += "descompactador_truncate.py"
+          pyinstaller @argsList
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZOLD_ZIP-windows
+          path: dist/ZOLD_ZIP.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ZOLD_ZIP.exe
