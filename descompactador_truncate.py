@@ -7,7 +7,33 @@ import zlib
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
+import tkinter as tk
 
+
+def resource_path(rel_path: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / rel_path
+
+
+def aplicar_icone_janela(janela) -> None:
+    """Aplica o ícone da janela sem quebrar entre Windows e Linux."""
+    ico_path = str(resource_path("assets/icon.ico"))
+    png_path = str(resource_path("assets/icon.png"))
+
+    if sys.platform.startswith("win") and os.path.exists(ico_path):
+        try:
+            janela.iconbitmap(ico_path)
+            return
+        except Exception:
+            pass
+
+    if os.path.exists(png_path):
+        try:
+            img = tk.PhotoImage(file=png_path)
+            janela._icon_ref = img  # mantém referência para o Tk/CTk não coletar
+            janela.iconphoto(True, img)
+        except Exception:
+            pass
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
     HAS_DND = True
@@ -16,10 +42,6 @@ except ImportError:
     TkinterDnD = None
     HAS_DND = False
 
-
-def resource_path(relative_path: str) -> Path:
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    return base / relative_path
 
 
 THEME_FILE = resource_path("themes/zerodup_theme.json")
@@ -41,6 +63,7 @@ class CTkDnD(ctk.CTk, TkinterDnD.DnDWrapper if HAS_DND else object):
 class DescompactadorTruncateApp(CTkDnD):
     def __init__(self):
         super().__init__()
+        self.after(200, lambda: aplicar_icone_janela(self))
 
         self.title("ZOLD ZIP")
         self.geometry("680x590")
@@ -464,44 +487,7 @@ class DescompactadorTruncateApp(CTkDnD):
                 f"Compressão não suportada ({comp_method}) em {info.filename}. "
                 "Use ZIP_STORED ou ZIP_DEFLATED."
             )
-    def _extrair_por_offset(self, f_zip, info, destino):
-        if info.is_dir():
-            (destino / info.filename).mkdir(parents=True, exist_ok=True)
-            return
 
-        caminho_saida = destino / info.filename
-        caminho_saida.parent.mkdir(parents=True, exist_ok=True)
-
-        f_zip.seek(info.header_offset)
-        cabecalho = f_zip.read(30)
-        _, _, _, _, _, _, _, _, _, fname_len, extra_len = struct.unpack(
-            "<4sHHHHHIIIHH", cabecalho
-        )
-        f_zip.seek(fname_len + extra_len, os.SEEK_CUR)
-
-        bytes_restantes = info.compress_size
-        bloco = 1024 * 1024
-
-        if info.compress_type == zipfile.ZIP_STORED:
-            with open(caminho_saida, "wb") as f_out:
-                while bytes_restantes > 0:
-                    dados = f_zip.read(min(bloco, bytes_restantes))
-                    if not dados:
-                        break
-                    f_out.write(dados)
-                    bytes_restantes -= len(dados)
-        elif info.compress_type == zipfile.ZIP_DEFLATED:
-            descompressor = zlib.decompressobj(-zlib.MAX_WBITS)
-            with open(caminho_saida, "wb") as f_out:
-                while bytes_restantes > 0:
-                    dados = f_zip.read(min(bloco, bytes_restantes))
-                    if not dados:
-                        break
-                    f_out.write(descompressor.decompress(dados))
-                    bytes_restantes -= len(dados)
-                f_out.write(descompressor.flush())
-        else:
-            raise ValueError(f"Compressão não suportada no fallback: {info.compress_type}")
 
     def _atualizar_ui(self, progresso_val, idx, total, nome_arquivo, liberado):
         self.progresso.set(progresso_val)
