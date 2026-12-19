@@ -1,13 +1,23 @@
+import ctypes
 import os
+import shutil
 import struct
 import sys
 import threading
 import zipfile
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
 import tkinter as tk
+
+try:
+    import rarfile
+    HAS_RARFILE = True
+except ImportError:
+    rarfile = None
+    HAS_RARFILE = False
 
 
 def resource_path(rel_path: str) -> Path:
@@ -34,6 +44,8 @@ def aplicar_icone_janela(janela) -> None:
             janela.iconphoto(True, img)
         except Exception:
             pass
+
+
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
     HAS_DND = True
@@ -43,7 +55,6 @@ except ImportError:
     HAS_DND = False
 
 
-
 THEME_FILE = resource_path("themes/zerodup_theme.json")
 
 ctk.set_appearance_mode("dark")
@@ -51,6 +62,108 @@ if THEME_FILE.exists():
     ctk.set_default_color_theme(str(THEME_FILE))
 else:
     ctk.set_default_color_theme("blue")
+
+
+@dataclass
+class AnaliseRar:
+    total_descompactado: int
+    maior_item: int
+    ram_disponivel: int
+    disco_livre: int
+    excede_ram: bool
+    excede_disco: bool
+    ratio_compressao: float
+
+
+def _obter_ram_disponivel_bytes() -> int:
+    try:
+        import psutil  # opcional se quiser adicionar no requirements/CI
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+
+    if Path("/proc/meminfo").exists():
+        try:
+            for linha in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if linha.startswith("MemAvailable:"):
+                    kb = int(linha.split()[1])
+                    return kb * 1024
+        except Exception:
+            pass
+
+    if hasattr(ctypes, "windll"):
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullAvailPhys)
+
+    return 0
+
+
+def _resolver_ferramenta_rar() -> str | None:
+    candidatos = [
+        resource_path("bin/UnRAR.exe"),
+        resource_path("bin/7z.exe"),
+        resource_path("bin/unrar"),
+    ]
+    for p in candidatos:
+        if p.exists():
+            return str(p)
+    return shutil.which("unrar") or shutil.which("7z")
+
+
+def analisar_rar(caminho_rar: Path, destino: Path) -> AnaliseRar:
+    if not HAS_RARFILE:
+        raise RuntimeError("Módulo 'rarfile' não instalado.")
+
+    ferramenta = _resolver_ferramenta_rar()
+    if ferramenta:
+        rarfile.UNRAR_TOOL = ferramenta
+
+    base_dest = destino if destino.exists() else destino.parent
+    disco_livre = shutil.disk_usage(base_dest).free if base_dest.exists() else 0
+    ram_disponivel = _obter_ram_disponivel_bytes()
+
+    total_descompactado = 0
+    maior_item = 0
+
+    with rarfile.RarFile(caminho_rar, "r") as rf:
+        for info in rf.infolist():
+            if info.is_dir():
+                continue
+            tam = int(info.file_size or 0)
+            total_descompactado += tam
+            if tam > maior_item:
+                maior_item = tam
+
+    tam_rar = max(1, caminho_rar.stat().st_size)
+    ratio = total_descompactado / tam_rar
+
+    # Margem de segurança de 10% no disco para metadados/alocação
+    excede_disco = total_descompactado * 1.10 > disco_livre if disco_livre > 0 else False
+    excede_ram = total_descompactado > ram_disponivel if ram_disponivel > 0 else False
+
+    return AnaliseRar(
+        total_descompactado=total_descompactado,
+        maior_item=maior_item,
+        ram_disponivel=ram_disponivel,
+        disco_livre=disco_livre,
+        excede_ram=excede_ram,
+        excede_disco=excede_disco,
+        ratio_compressao=ratio,
+    )
 
 
 class CTkDnD(ctk.CTk, TkinterDnD.DnDWrapper if HAS_DND else object):
@@ -73,6 +186,7 @@ class DescompactadorTruncateApp(CTkDnD):
         self.pasta_destino: Path | None = None
         self.tamanho_inicial = 0
         self.processando = False
+        self.analise_rar_atual: AnaliseRar | None = None
 
         self._criar_interface()
         self._configurar_drop()
@@ -139,14 +253,14 @@ class DescompactadorTruncateApp(CTkDnD):
 
         self.lbl_drop_titulo = ctk.CTkLabel(
             drop_inner,
-            text="Arraste um arquivo .ZIP para cá" if HAS_DND else "Use o botão abaixo para escolher um .ZIP",
+            text="Arraste um arquivo .ZIP ou .RAR para cá" if HAS_DND else "Use o botão abaixo para escolher um .ZIP ou .RAR",
             font=ctk.CTkFont(size=15, weight="bold"),
         )
         self.lbl_drop_titulo.pack()
 
         self.lbl_drop_sub = ctk.CTkLabel(
             drop_inner,
-            text="O arquivo será lido de trás para frente e truncado a cada item extraído",
+            text="ZIP: truncate reverso em tempo real | RAR: extração segura com análise de memória",
             font=ctk.CTkFont(size=12),
             text_color=("#64748B", "#94A3B8"),
         )
@@ -168,7 +282,7 @@ class DescompactadorTruncateApp(CTkDnD):
         )
         self.lbl_zip.grid(row=0, column=1, sticky="ew", padx=6, pady=(14, 6))
         self.btn_zip = ctk.CTkButton(
-            paths_card, text="Escolher .ZIP", width=125, command=self._selecionar_zip
+            paths_card, text="Escolher .ZIP/.RAR", width=135, command=self._selecionar_zip
         )
         self.btn_zip.grid(row=0, column=2, padx=(6, 16), pady=(14, 6))
 
@@ -177,13 +291,13 @@ class DescompactadorTruncateApp(CTkDnD):
         )
         self.lbl_dest = ctk.CTkLabel(
             paths_card,
-            text="Padrão (mesma pasta do .zip)",
+            text="Padrão (mesma pasta do arquivo)",
             anchor="w",
             text_color=("#475569", "#CBD5E1"),
         )
         self.lbl_dest.grid(row=1, column=1, sticky="ew", padx=6, pady=(6, 14))
         self.btn_dest = ctk.CTkButton(
-            paths_card, text="Pasta Destino", width=125, command=self._selecionar_destino
+            paths_card, text="Pasta Destino", width=135, command=self._selecionar_destino
         )
         self.btn_dest.grid(row=1, column=2, padx=(6, 16), pady=(6, 14))
 
@@ -221,7 +335,7 @@ class DescompactadorTruncateApp(CTkDnD):
 
         ctk.CTkLabel(
             footer,
-            text="Operação destrutiva: interrupção no meio corrompe o restante do .zip.",
+            text="ZIP: truncate destrutivo. RAR: extração sem truncate com análise de RAM/disco.",
             font=ctk.CTkFont(size=11),
             text_color=("#B45309", "#FBBF24"),
         ).grid(row=0, column=0, sticky="w")
@@ -284,8 +398,8 @@ class DescompactadorTruncateApp(CTkDnD):
         if not itens:
             return
         caminho = Path(itens[0].strip("{}"))
-        if caminho.suffix.lower() != ".zip" or not caminho.is_file():
-            messagebox.showwarning("Arquivo inválido", "Solte um único arquivo .zip válido.")
+        if caminho.suffix.lower() not in {".zip", ".rar"} or not caminho.is_file():
+            messagebox.showwarning("Arquivo inválido", "Solte um único arquivo .zip ou .rar válido.")
             return
         self._definir_zip(caminho)
 
@@ -293,6 +407,7 @@ class DescompactadorTruncateApp(CTkDnD):
         self.arquivo_zip = caminho
         self.tamanho_inicial = caminho.stat().st_size
         tamanho_fmt = self._formatar_tamanho(self.tamanho_inicial)
+        self.analise_rar_atual = None
 
         self.lbl_zip.configure(text=f"{caminho.name} ({tamanho_fmt})")
         self.lbl_drop_titulo.configure(text=caminho.name)
@@ -306,6 +421,38 @@ class DescompactadorTruncateApp(CTkDnD):
         self.lbl_items.configure(text="0 / 0")
         self.progresso.set(0)
 
+        if caminho.suffix.lower() == ".rar":
+            self.btn_iniciar.configure(text="Extrair RAR")
+            self.lbl_status.configure(text="Analisando tamanho do .rar vs RAM e disco...")
+            threading.Thread(
+                target=self._executar_analise_rar_bg,
+                args=(caminho, self.pasta_destino),
+                daemon=True,
+            ).start()
+        else:
+            self.btn_iniciar.configure(text="Extrair e Truncar")
+            self.lbl_status.configure(text="Pronto para iniciar")
+
+    def _executar_analise_rar_bg(self, caminho_rar: Path, destino: Path):
+        try:
+            analise = analisar_rar(caminho_rar, destino)
+            self.after(0, self._exibir_analise_rar, caminho_rar, analise)
+        except Exception as exc:
+            self.after(0, lambda: self.lbl_status.configure(text=f"Aviso RAR: {exc}"))
+
+    def _exibir_analise_rar(self, caminho_rar: Path, analise: AnaliseRar):
+        if self.arquivo_zip != caminho_rar:
+            return
+        self.analise_rar_atual = analise
+        ram_flag = "EXCEDE RAM" if analise.excede_ram else "OK p/ RAM"
+        disco_flag = "SEM ESPAÇO" if analise.excede_disco else "OK p/ disco"
+        msg = (
+            f"RAR: {self._formatar_tamanho(analise.total_descompactado)} descompactados | "
+            f"RAM livre: {self._formatar_tamanho(analise.ram_disponivel)} ({ram_flag}) | "
+            f"Disco: {self._formatar_tamanho(analise.disco_livre)} ({disco_flag})"
+        )
+        self.lbl_status.configure(text=msg)
+
     def _formatar_tamanho(self, bytes_val: int) -> str:
         val = float(bytes_val)
         for unidade in ["B", "KB", "MB", "GB", "TB"]:
@@ -316,8 +463,8 @@ class DescompactadorTruncateApp(CTkDnD):
 
     def _selecionar_zip(self):
         caminho = filedialog.askopenfilename(
-            title="Selecione o arquivo ZIP",
-            filetypes=[("Arquivos ZIP", "*.zip")],
+            title="Selecione o arquivo ZIP ou RAR",
+            filetypes=[("Arquivos suportados", "*.zip *.rar"), ("Arquivos ZIP", "*.zip"), ("Arquivos RAR", "*.rar")],
         )
         if caminho:
             self._definir_zip(Path(caminho))
@@ -332,7 +479,52 @@ class DescompactadorTruncateApp(CTkDnD):
         if self.processando:
             return
         if not self.arquivo_zip or not self.arquivo_zip.exists():
-            messagebox.showwarning("Aviso", "Selecione ou arraste um arquivo .zip válido.")
+            messagebox.showwarning("Aviso", "Selecione ou arraste um arquivo .zip ou .rar válido.")
+            return
+
+        ext = self.arquivo_zip.suffix.lower()
+        if ext == ".rar":
+            destino = self.pasta_destino or (self.arquivo_zip.parent / self.arquivo_zip.stem)
+            analise = self.analise_rar_atual
+            if analise is None:
+                try:
+                    analise = analisar_rar(self.arquivo_zip, destino)
+                    self.analise_rar_atual = analise
+                except Exception as exc:
+                    messagebox.showerror("Erro ao analisar RAR", str(exc))
+                    return
+
+            if analise.excede_disco:
+                ok_disco = messagebox.askyesno(
+                    "Espaço em disco insuficiente",
+                    f"O .rar descompactado (~{self._formatar_tamanho(analise.total_descompactado)}) "
+                    f"pode exceder o disco livre ({self._formatar_tamanho(analise.disco_livre)}).\n"
+                    "Deseja tentar extrair mesmo assim?",
+                )
+                if not ok_disco:
+                    return
+
+            aviso_ram = (
+                "ATENÇÃO: O tamanho descompactado EXCEDE a RAM disponível no sistema "
+                f"({self._formatar_tamanho(analise.total_descompactado)} vs "
+                f"{self._formatar_tamanho(analise.ram_disponivel)} livre).\n"
+                "A extração grava em disco, mas pode causar lentidão/swap.\n\n"
+                if analise.excede_ram
+                else "Tamanho dentro da RAM disponível (extração grava em disco).\n\n"
+            )
+            if analise.ratio_compressao > 100:
+                aviso_ram += f"Alerta: proporção de compressão muito alta ({analise.ratio_compressao:.1f}x).\n\n"
+
+            remover_rar = messagebox.askyesno(
+                "Extração segura de .RAR",
+                aviso_ram + f"Deseja apagar '{self.arquivo_zip.name}' APÓS a extração bem-sucedida?",
+            )
+            self._set_locked(True, is_rar=True)
+            threading.Thread(
+                target=self._processar_rar_seguro,
+                args=(self.arquivo_zip, destino, remover_rar),
+                daemon=True,
+            ).start()
             return
 
         ok = messagebox.askyesno(
@@ -343,15 +535,57 @@ class DescompactadorTruncateApp(CTkDnD):
         if not ok:
             return
 
-        self._set_locked(True)
+        self._set_locked(True, is_rar=False)
         threading.Thread(target=self._processar_zip_reverso, daemon=True).start()
 
-    def _set_locked(self, locked: bool):
+    def _set_locked(self, locked: bool, is_rar: bool = False):
         self.processando = locked
         estado = "disabled" if locked else "normal"
-        self.btn_iniciar.configure(state=estado, text="Extraindo..." if locked else "Extrair e Truncar")
+        texto_btn = "Extraindo..." if locked else ("Extrair RAR" if is_rar else "Extrair e Truncar")
+        self.btn_iniciar.configure(state=estado, text=texto_btn)
         self.btn_zip.configure(state=estado)
         self.btn_dest.configure(state=estado)
+
+    def _processar_rar_seguro(self, caminho_rar: Path, destino: Path, remover_apos_sucesso: bool = False):
+        try:
+            if not HAS_RARFILE:
+                raise RuntimeError("Módulo 'rarfile' não instalado.")
+            ferramenta = _resolver_ferramenta_rar()
+            if not ferramenta:
+                raise RuntimeError("UnRAR/7z não encontrado no pacote nem no PATH.")
+
+            rarfile.UNRAR_TOOL = ferramenta
+            destino.mkdir(parents=True, exist_ok=True)
+            destino_resolvido = destino.resolve()
+            tamanho_inicial = caminho_rar.stat().st_size
+
+            with rarfile.RarFile(caminho_rar, "r") as rf:
+                infos = [i for i in rf.infolist() if not i.is_dir()]
+                total = max(1, len(infos))
+
+                for idx, info in enumerate(infos, start=1):
+                    saida = (destino / info.filename).resolve()
+                    if destino_resolvido not in saida.parents and saida != destino_resolvido:
+                        raise ValueError(f"Caminho inseguro no RAR: {info.filename}")
+                    rf.extract(info, path=destino)
+                    self.after(
+                        0,
+                        self._atualizar_ui,
+                        idx / total,
+                        idx,
+                        total,
+                        info.filename,
+                        0,
+                    )
+
+            liberado_final = 0
+            if remover_apos_sucesso and caminho_rar.exists():
+                os.remove(caminho_rar)
+                liberado_final = tamanho_inicial
+
+            self.after(0, self._finalizar_sucesso, liberado_final)
+        except Exception as e:
+            self.after(0, self._finalizar_erro, str(e))
 
     def _processar_zip_reverso(self):
         caminho_zip = self.arquivo_zip
@@ -488,7 +722,6 @@ class DescompactadorTruncateApp(CTkDnD):
                 "Use ZIP_STORED ou ZIP_DEFLATED."
             )
 
-
     def _atualizar_ui(self, progresso_val, idx, total, nome_arquivo, liberado):
         self.progresso.set(progresso_val)
         nome_curto = nome_arquivo if len(nome_arquivo) < 55 else "..." + nome_arquivo[-52:]
@@ -500,8 +733,8 @@ class DescompactadorTruncateApp(CTkDnD):
         self._set_locked(False)
         self.progresso.set(1.0)
         self.lbl_free.configure(text=self._formatar_tamanho(tamanho_inicial))
-        self.lbl_status.configure(text="Concluído — .zip removido e espaço liberado.")
-        messagebox.showinfo("Sucesso", "Extração concluída e arquivo original removido.")
+        self.lbl_status.configure(text="Concluído — extração finalizada.")
+        messagebox.showinfo("Sucesso", "Extração concluída com sucesso.")
 
     def _finalizar_erro(self, erro):
         self._set_locked(False)

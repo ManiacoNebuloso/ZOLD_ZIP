@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build ZOLD_ZIP v1.0.0
 
 on:
   push:
@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install customtkinter tkinterdnd2 pyinstaller pillow
+          pip install customtkinter tkinterdnd2 pyinstaller pillow rarfile
 
       - name: Verify or generate icon.ico
         shell: pwsh
@@ -50,21 +50,69 @@ jobs:
           if (Test-Path "assets") {
             $argsList += @("--add-data", "assets;assets")
           }
+          if (Test-Path "bin/UnRAR.exe") {
+            $argsList += @("--add-binary", "bin/UnRAR.exe;bin")
+          } elseif (Test-Path "bin/7z.exe") {
+            $argsList += @("--add-binary", "bin/7z.exe;bin")
+          }
           if (Test-Path "assets/icon.ico") {
             $argsList += @("--icon", "assets/icon.ico")
           }
           $argsList += "descompactador_truncate.py"
           pyinstaller @argsList
 
-      - name: Upload build artifact
+      - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZOLD_ZIP-windows
           path: dist/ZOLD_ZIP.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release on tag push
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb p7zip-full
+          python -m pip install --upgrade pip
+          pip install customtkinter tkinterdnd2 pyinstaller pillow rarfile
+
+      - name: Build AppImage
+        run: |
+          chmod +x scripts/build_appimage.sh
+          xvfb-run -a ./scripts/build_appimage.sh
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZOLD_ZIP-linux-appimage
+          path: dist/ZOLD_ZIP-x86_64.AppImage
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/ZOLD_ZIP.exe
+          files: |
+            release_assets/ZOLD_ZIP-windows/ZOLD_ZIP.exe
+            release_assets/ZOLD_ZIP-linux-appimage/ZOLD_ZIP-x86_64.AppImage
