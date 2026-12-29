@@ -123,5 +123,24 @@
     "family": "DejaVu Sans",
     "size": 13,
     "weight": "normal"
+  },
+  "CTkScrollbar": {
+    "corner_radius": 999,
+    "border_spacing": 2,
+    "fg_color": "transparent",
+    "button_color": [
+      "#94A3B8",
+      "#334155"
+    ],
+    "button_hover_color": [
+      "#64748B",
+      "#475569"
+    ]
+  },
+  "CTkScrollableFrame": {
+    "label_fg_color": [
+      "#E2E8F0",
+      "#18222F"
+    ]
   }
 }
